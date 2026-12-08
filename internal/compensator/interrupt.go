@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/gotomicro/ego/core/elog"
 	executorv1 "github.com/userreksai/ecmdb-task/api/proto/gen/etask/executor/v1"
 	"github.com/userreksai/ecmdb-task/internal/domain"
 	"github.com/userreksai/ecmdb-task/internal/errs"
 	"github.com/userreksai/ecmdb-task/internal/service/task"
 	"github.com/userreksai/ecmdb-task/pkg/grpc/balancer"
 	"github.com/userreksai/ecmdb-task/pkg/grpc/pool"
-	"github.com/gotomicro/ego/core/elog"
 )
 
 // InterruptConfig 中断补偿器配置
@@ -132,7 +132,8 @@ func (t *InterruptCompensator) interruptTaskExecution(ctx context.Context, execu
 	client := t.grpcClients.Get(execution.Task.GrpcConfig.ServiceName)
 	ctx = balancer.WithSpecificNodeID(ctx, execution.ExecutorNodeID)
 	resp, err := client.Interrupt(ctx, &executorv1.InterruptRequest{
-		Eid: execution.ID,
+		Eid:    execution.ID,
+		Reason: "timeout", // 超时中断按失败处理，不触发重调度
 	})
 	if err != nil {
 		return fmt.Errorf("发送中断请求失败：%w", err)

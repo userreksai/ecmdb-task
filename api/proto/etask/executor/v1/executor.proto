@@ -71,6 +71,9 @@ message ExecuteResponse {
 
 message InterruptRequest {
   int64 eid = 1;
+  // 中断原因：timeout 表示执行超时（按失败处理），cancel 表示外部请求终止（按已取消处理）；
+  // 为空时按 cancel 处理。两种原因都不会再被重调度。
+  string reason = 2;
 }
 
 message InterruptResponse {

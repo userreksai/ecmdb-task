@@ -10,7 +10,11 @@
 // 避免修改 tasks / task_executions 的表结构与状态枚举。
 package workflow
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/userreksai/ecmdb-task/pkg/varcrypt"
+)
 
 // Source 工作流执行的来源。
 type Source string
@@ -100,11 +104,8 @@ type RunnerExecution struct {
 }
 
 // Variable 执行变量，序列化格式与执行器 SDK（sdk/executor.Variable）一致。
-type Variable struct {
-	Key    string `json:"key"`
-	Value  string `json:"value"`
-	Secret bool   `json:"secret"`
-}
+// 敏感变量在离开调度服务前用 varcrypt 加密（配置了 ETASK_VARIABLE_KEY 时）。
+type Variable = varcrypt.Variable
 
 const (
 	// RunnerKindGRPC 由 ecmdb-task 执行器（PUSH/PULL）执行

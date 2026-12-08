@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ecmdbrunnerv1 "github.com/userreksai/ecmdb-task/api/proto/gen/ecmdb/runner/v1"
+	agentevent "github.com/userreksai/ecmdb-task/internal/agent/event"
 	"github.com/userreksai/ecmdb-task/internal/domain"
 	"github.com/userreksai/ecmdb-task/internal/errs"
 	"github.com/userreksai/ecmdb-task/internal/event"
@@ -76,6 +77,9 @@ func (m *memDAO) BindTask(_ context.Context, id, taskID int64, kind string) erro
 func (m *memDAO) MarkKafkaDispatched(_ context.Context, id, deadline int64) error {
 	return m.set(id, func(r *Request) { r.Dispatched, r.Deadline = true, deadline })
 }
+func (m *memDAO) SetDeadline(_ context.Context, id, deadline int64) error {
+	return m.set(id, func(r *Request) { r.Deadline = deadline })
+}
 func (m *memDAO) ClearDeadline(_ context.Context, id int64) error {
 	return m.set(id, func(r *Request) { r.Deadline = 0 })
 }
@@ -121,6 +125,7 @@ type fakeEngine struct {
 	noExecution bool
 	published   []published
 	publishErr  error
+	controls    []agentevent.ControlEvent
 	logs        []domain.TaskExecutionLog
 }
 
@@ -185,6 +190,10 @@ func (f *fakeEngine) Publish(_ context.Context, topic string, msg AgentMessage) 
 		return f.publishErr
 	}
 	f.published = append(f.published, published{topic: topic, msg: msg})
+	return nil
+}
+func (f *fakeEngine) PublishControl(_ context.Context, msg agentevent.ControlEvent) error {
+	f.controls = append(f.controls, msg)
 	return nil
 }
 func (f *fakeEngine) AddLog(_ context.Context, l domain.TaskExecutionLog) error {
@@ -317,7 +326,7 @@ func TestTerminateExecution(t *testing.T) {
 			assert.Equal(t, tc.wantInterrupt, len(eng.interrupted) == 1)
 			assert.Equal(t, tc.wantState, len(eng.states) == 1)
 			if tc.wantState {
-				assert.Equal(t, domain.TaskExecutionStatusFailed, eng.states[0].Status)
+				assert.Equal(t, domain.TaskExecutionStatusCancelled, eng.states[0].Status, "人工终止以 CANCELLED 结束，不进入重调度")
 			}
 		})
 	}
@@ -398,6 +407,7 @@ func TestKafkaRunner(t *testing.T) {
 		assert.Equal(t, KafkaCorrelationID(res.ExecutionID), msg.msg.TaskId)
 		assert.Equal(t, "10.0.0.1", msg.msg.Args["host"])
 		assert.Equal(t, "echo hi", msg.msg.Code)
+		assert.Equal(t, domain.DefaultMaxExecutionSeconds, msg.msg.MaxExecutionSeconds, "Agent 按最长执行时间自行结束脚本")
 
 		row, _ := dao.FindByRequestID(ctx, "k1")
 		assert.True(t, row.Dispatched)
@@ -411,10 +421,26 @@ func TestKafkaRunner(t *testing.T) {
 		assert.Len(t, eng.published, 1, "已投递的请求不应重复投递")
 	})
 
+	t.Run("终止 Kafka 执行：广播终止指令并终结执行记录", func(t *testing.T) {
+		eng := newFakeEngine()
+		svc, dao := newTestService(RunnerKindKafka, eng)
+		res, err := svc.RunRunner(ctx, RunRequest{RequestID: "k-stop", RunnerID: 7})
+		require.NoError(t, err)
+
+		require.NoError(t, svc.TerminateExecution(ctx, res.ExecutionID, "", "人工终止"))
+		require.Len(t, eng.controls, 1)
+		assert.Equal(t, KafkaCorrelationID(res.ExecutionID), eng.controls[0].TaskId)
+		assert.Equal(t, agentevent.ControlActionCancel, eng.controls[0].Action)
+		require.Len(t, eng.states, 1)
+		assert.Equal(t, domain.TaskExecutionStatusCancelled, eng.states[0].Status)
+		row, _ := dao.FindByRequestID(ctx, "k-stop")
+		assert.Zero(t, row.Deadline)
+	})
+
 	t.Run("投递失败可用同一 request_id 重试且不重复创建执行", func(t *testing.T) {
 		eng := newFakeEngine()
 		eng.publishErr = errors.New("broker down")
-		svc, _ := newTestService(RunnerKindKafka, eng)
+		svc, dao := newTestService(RunnerKindKafka, eng)
 		_, err := svc.RunRunner(ctx, RunRequest{RequestID: "k2", RunnerID: 7})
 		require.Error(t, err)
 		assert.Equal(t, codes.Internal, status.Code(toStatus(err)), "传输类错误由 eflow 幂等重投")
@@ -425,6 +451,8 @@ func TestKafkaRunner(t *testing.T) {
 		assert.Len(t, eng.executions, 1)
 		assert.Len(t, eng.published, 1)
 		assert.Positive(t, res.ExecutionID)
+		row, _ := dao.FindByRequestID(ctx, "k2")
+		assert.Positive(t, row.Deadline, "投递前已记录超时时间点")
 	})
 
 	testCases := []struct {

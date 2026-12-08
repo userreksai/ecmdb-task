@@ -8,15 +8,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ecodeclub/mq-api"
+	"github.com/gotomicro/ego/core/elog"
 	"github.com/userreksai/ecmdb-task/internal/agent/domain"
 	"github.com/userreksai/ecmdb-task/internal/agent/service"
 	"github.com/userreksai/ecmdb-task/pkg/grpc/registry"
-	"github.com/ecodeclub/mq-api"
-	"github.com/gotomicro/ego/core/elog"
 )
 
 type ExecuteConsumer struct {
 	consumer    mq.Consumer
+	control     mq.Consumer // 控制指令（终止），每个实例独立消费组
 	producer    TaskExecuteResultProducer
 	svc         service.Service
 	reg         registry.Registry
@@ -33,12 +34,19 @@ func NewExecuteConsumer(q mq.MQ, svc service.Service, topic string, producer Tas
 		return nil, err
 	}
 
+	// 控制指令按实例广播：消费组带实例唯一标识，所有 Agent 都会收到终止指令
+	control, err := q.Consumer(ControlTopic, "agent_control_"+instance.Address)
+	if err != nil {
+		return nil, fmt.Errorf("订阅 Agent 控制指令失败: %w", err)
+	}
+
 	if workerCount <= 0 {
 		workerCount = 1
 	}
 
 	return &ExecuteConsumer{
 		consumer:    consumer,
+		control:     control,
 		producer:    producer,
 		svc:         svc,
 		reg:         reg,
@@ -55,6 +63,8 @@ func (c *ExecuteConsumer) Start(ctx context.Context) {
 	if err := c.reg.Register(regCtx, c.instance); err != nil {
 		c.logger.Error("agent_register_failed", elog.FieldErr(err))
 	}
+
+	go c.consumeControl(ctx)
 
 	// 2. 启动 worker 协程
 	for i := 0; i < c.workerCount; i++ {
@@ -98,12 +108,13 @@ func (c *ExecuteConsumer) Consume(ctx context.Context) error {
 
 	// 执行任务，返回 (结构化结果, 原始日志, 状态, 错误)
 	structResult, output, status, err := c.svc.Receive(ctx, domain.ExecuteReceive{
-		TaskId:    evt.TaskId,
-		Language:  evt.Language,
-		Handler:   evt.Handler,
-		Code:      evt.Code,
-		Args:      string(args),
-		Variables: evt.Variables,
+		TaskId:              evt.TaskId,
+		Language:            evt.Language,
+		Handler:             evt.Handler,
+		Code:                evt.Code,
+		Args:                string(args),
+		Variables:           evt.Variables,
+		MaxExecutionSeconds: evt.MaxExecutionSeconds,
 	})
 
 	if err != nil {
@@ -165,6 +176,38 @@ func (c *ExecuteConsumer) Stop(ctx context.Context) error {
 		c.logger.Error("agent_unregister_failed", elog.FieldErr(err))
 	}
 
+	if c.control != nil {
+		_ = c.control.Close()
+	}
 	// 2. 关闭消费者
 	return c.consumer.Close()
+}
+
+// consumeControl 处理终止指令：命中本实例正在执行的任务时结束脚本进程。
+func (c *ExecuteConsumer) consumeControl(ctx context.Context) {
+	for {
+		msg, err := c.control.Consume(ctx)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return
+			}
+			c.logger.Error("获取控制指令失败", elog.FieldErr(err))
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		var evt ControlEvent
+		if err = json.Unmarshal(msg.Value, &evt); err != nil {
+			c.logger.Warn("忽略无法解析的控制指令", elog.FieldErr(err))
+			continue
+		}
+		if evt.Action == ControlActionCancel && evt.TaskId != 0 {
+			if c.svc.Cancel(evt.TaskId) {
+				c.logger.Info("已终止正在执行的任务", elog.Int64("任务ID", evt.TaskId))
+			}
+		}
+	}
 }

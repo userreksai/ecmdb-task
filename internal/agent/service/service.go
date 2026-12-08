@@ -2,14 +2,17 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/ecodeclub/mq-api"
+	"github.com/gotomicro/ego/core/elog"
 	"github.com/userreksai/ecmdb-task/internal/agent/domain"
 	"github.com/userreksai/ecmdb-task/internal/grpc/scripts"
 	"github.com/userreksai/ecmdb-task/sdk/executor"
-	"github.com/ecodeclub/mq-api"
-	"github.com/gotomicro/ego/core/elog"
 )
 
 type Service interface {
@@ -19,12 +22,19 @@ type Service interface {
 
 	// ListHandlers 列出支持的任务处理器详情
 	ListHandlers() []executor.HandlerMeta
+
+	// Cancel 终止本实例上正在执行的任务；任务尚未开始时记住终止意图，到达后直接拒绝执行
+	Cancel(taskID int64) bool
 }
 
 type service struct {
 	mq       mq.MQ
 	registry *executor.HandlerRegistry
 	logger   *elog.Component
+
+	mu        sync.Mutex
+	running   map[int64]context.CancelFunc
+	cancelled map[int64]time.Time
 }
 
 func (s *service) ListHandlers() []executor.HandlerMeta {
@@ -33,9 +43,11 @@ func (s *service) ListHandlers() []executor.HandlerMeta {
 
 func NewService(mq mq.MQ) Service {
 	s := &service{
-		mq:       mq,
-		registry: executor.NewHandlerRegistry(),
-		logger:   elog.DefaultLogger.With(elog.FieldComponentName("execute.service")),
+		mq:        mq,
+		registry:  executor.NewHandlerRegistry(),
+		logger:    elog.DefaultLogger.With(elog.FieldComponentName("execute.service")),
+		running:   map[int64]context.CancelFunc{},
+		cancelled: map[int64]time.Time{},
 	}
 
 	s.registerHandler(scripts.GetDefaultHandlers()...)
@@ -58,6 +70,13 @@ func (s *service) Receive(ctx context.Context, req domain.ExecuteReceive) (strin
 		return "", "", domain.FAILED, fmt.Errorf("未找到对应的任务处理器: %s", handlerName)
 	}
 
+	// 运行上下文：支持远程终止，并按最长执行时间自动结束
+	runCtx, cancel, ok := s.begin(ctx, req.TaskId, req.MaxExecutionSeconds)
+	if !ok {
+		return "", "", domain.FAILED, fmt.Errorf("任务已被终止，未执行")
+	}
+	defer s.finish(req.TaskId, cancel)
+
 	// 2. 准备输出捕获器
 	capLogger := &captureLogger{}
 
@@ -70,7 +89,7 @@ func (s *service) Receive(ctx context.Context, req domain.ExecuteReceive) (strin
 
 	// 4. 创建 Context
 	taskCtx := executor.NewContextWithLogger(
-		ctx,
+		runCtx,
 		0, // Kafka 模式下暂无 ExecutionID
 		req.TaskId,
 		"kafka_task", // 任务名称
@@ -89,6 +108,9 @@ func (s *service) Receive(ctx context.Context, req domain.ExecuteReceive) (strin
 	output := capLogger.GetContent()  // 这是来自 Stdout 的执行日志
 
 	if err != nil {
+		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			err = fmt.Errorf("执行超过最长执行时间 %d 秒，已被结束: %w", req.MaxExecutionSeconds, err)
+		}
 		return result, output, domain.FAILED, err
 	}
 
@@ -109,4 +131,56 @@ func (c *captureLogger) Close() {}
 
 func (c *captureLogger) GetContent() string {
 	return c.buffer.String()
+}
+
+// cancelMemory 终止意图的保留时间：覆盖指令在队列中排队的时间
+const cancelMemory = time.Hour
+
+func (s *service) begin(ctx context.Context, taskID int64, maxSeconds int64) (context.Context, context.CancelFunc, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked()
+	if _, ok := s.cancelled[taskID]; ok {
+		delete(s.cancelled, taskID)
+		return nil, nil, false
+	}
+	var (
+		runCtx context.Context
+		cancel context.CancelFunc
+	)
+	if maxSeconds > 0 {
+		runCtx, cancel = context.WithTimeout(ctx, time.Duration(maxSeconds)*time.Second)
+	} else {
+		runCtx, cancel = context.WithCancel(ctx)
+	}
+	s.running[taskID] = cancel
+	return runCtx, cancel, true
+}
+
+func (s *service) finish(taskID int64, cancel context.CancelFunc) {
+	cancel()
+	s.mu.Lock()
+	delete(s.running, taskID)
+	s.mu.Unlock()
+}
+
+func (s *service) Cancel(taskID int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cancel, ok := s.running[taskID]; ok {
+		cancel()
+		return true
+	}
+	s.pruneLocked()
+	s.cancelled[taskID] = time.Now()
+	return false
+}
+
+func (s *service) pruneLocked() {
+	now := time.Now()
+	for id, at := range s.cancelled {
+		if now.Sub(at) > cancelMemory {
+			delete(s.cancelled, id)
+		}
+	}
 }

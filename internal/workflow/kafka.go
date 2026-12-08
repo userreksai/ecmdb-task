@@ -30,6 +30,8 @@ const (
 	// kafkaResultGroup 独立消费组：与 ECMDB 旧任务模块的消费组并行消费
 	kafkaResultGroup = "eflow-kafka-result"
 	expireBatchSize  = 100
+	// kafkaDeadlineGrace 调度端超时 = Agent 最长执行时间 + 宽限（排队、回传结果的时间）
+	kafkaDeadlineGrace = 120 * time.Second
 )
 
 // AgentMessage 投递给 Kafka Agent 的执行指令，字段与 internal/agent/event.ExecuteReceive 一致。
@@ -38,6 +40,8 @@ type AgentMessage = agentevent.ExecuteReceive
 // AgentPublisher 向指定 Topic 投递 Agent 执行指令。
 type AgentPublisher interface {
 	Publish(ctx context.Context, topic string, msg AgentMessage) error
+	// PublishControl 广播控制指令（终止）给所有 Agent 实例
+	PublishControl(ctx context.Context, msg agentevent.ControlEvent) error
 }
 
 // LogWriter 写执行日志（由 internal/service/task.LogService 实现）。
@@ -82,23 +86,28 @@ func (s *service) dispatchKafka(ctx context.Context, r *Request, task domain.Tas
 			return 0, fmt.Errorf("%w: args 不是合法的 JSON 对象: %v", ErrInvalidRequest, err)
 		}
 	}
+	maxSeconds := task.MaxExecutionSeconds
+	if maxSeconds <= 0 {
+		maxSeconds = domain.DefaultMaxExecutionSeconds
+	}
+	// 先记录超时时间点再投递：投递后进程异常退出，超时巡检也能终结这次执行
+	deadline := time.Now().Add(time.Duration(maxSeconds)*time.Second + kafkaDeadlineGrace).UnixMilli()
+	if err := s.dao.SetDeadline(ctx, r.ID, deadline); err != nil {
+		return 0, fmt.Errorf("记录 Kafka 执行超时时间失败: %w", err)
+	}
 	msg := AgentMessage{
-		TaskId:    KafkaCorrelationID(r.ExecutionID),
-		Language:  exec.Language,
-		Handler:   exec.Handler,
-		Code:      params["code"],
-		Args:      args,
-		Variables: params["variables"],
+		TaskId:              KafkaCorrelationID(r.ExecutionID),
+		Language:            exec.Language,
+		Handler:             exec.Handler,
+		Code:                params["code"],
+		Args:                args,
+		Variables:           params["variables"],
+		MaxExecutionSeconds: maxSeconds,
 	}
 	if err := s.publisher.Publish(ctx, exec.Target, msg); err != nil {
 		return 0, fmt.Errorf("投递 Kafka Agent 指令失败: %w", err)
 	}
 
-	maxSeconds := task.MaxExecutionSeconds
-	if maxSeconds <= 0 {
-		maxSeconds = domain.DefaultMaxExecutionSeconds
-	}
-	deadline := time.Now().Add(time.Duration(maxSeconds) * time.Second).UnixMilli()
 	if err := s.dao.MarkKafkaDispatched(ctx, r.ID, deadline); err != nil {
 		// 指令已投递，记录失败不影响执行；返回执行 ID，避免 eflow 补发造成重复执行
 		s.logger.Error("记录 Kafka 指令已投递失败", elog.Int64("executionID", r.ExecutionID), elog.FieldErr(err))
@@ -182,6 +191,21 @@ func NewAgentPublisher(q mq.MQ) AgentPublisher {
 
 func (p *mqAgentPublisher) Publish(ctx context.Context, topic string, msg AgentMessage) error {
 	producer, err := p.producer(topic)
+	if err != nil {
+		return err
+	}
+	value, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	m := &mq.Message{Value: value}
+	mqx.InjectContext(ctx, m)
+	_, err = producer.Produce(ctx, m)
+	return err
+}
+
+func (p *mqAgentPublisher) PublishControl(ctx context.Context, msg agentevent.ControlEvent) error {
+	producer, err := p.producer(agentevent.ControlTopic)
 	if err != nil {
 		return err
 	}

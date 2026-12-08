@@ -43,6 +43,8 @@ type Executor struct {
 	// 状态管理 - 使用 syncx.Map
 	states  *syncx.Map[int64, *executorv1.ExecutionState]
 	cancels *syncx.Map[int64, context.CancelFunc]
+	// interrupts 被调度中心主动中断的执行及其原因
+	interrupts *syncx.Map[int64, string]
 }
 
 // NewExecutor 创建 Executor
@@ -62,6 +64,7 @@ func NewExecutor(cfg Config, reg registry.Registry) (*Executor, error) {
 		logger:   elog.DefaultLogger.With(elog.FieldComponentName("executor")),
 		states:   &syncx.Map[int64, *executorv1.ExecutionState]{},
 		cancels:  &syncx.Map[int64, context.CancelFunc]{},
+		interrupts: &syncx.Map[int64, string]{},
 	}, nil
 }
 
@@ -160,6 +163,14 @@ func (e *Executor) Server() *grpcpkg.Server {
 	return e.server
 }
 
+// 中断原因（与 executor.proto InterruptRequest.reason 对应）
+const (
+	// InterruptReasonTimeout 执行超时
+	InterruptReasonTimeout = "timeout"
+	// InterruptReasonCancel 外部请求终止
+	InterruptReasonCancel = "cancel"
+)
+
 // Execute 实现 ExecutorServiceServer.Execute
 func (e *Executor) Execute(ctx context.Context, req *executorv1.ExecuteRequest) (*executorv1.ExecuteResponse, error) {
 	eid := req.GetEid()
@@ -202,13 +213,14 @@ func (e *Executor) Execute(ctx context.Context, req *executorv1.ExecuteRequest) 
 		runCtx = tenant.Set(runCtx, tid)
 	}
 
+	// 先创建可取消上下文，再交给任务上下文：处理器（脚本进程）必须能感知到中断与超时，
+	// 否则 Interrupt 只取消了一个没人监听的 context，脚本会继续执行到结束
+	runCtx, cancel := context.WithCancel(runCtx)
+	e.cancels.Store(eid, cancel)
+
 	// 创建任务上下文，将带有多租户的原生 runCtx 注入其中
 	taskCtx := NewContext(runCtx, eid, req.GetTaskId(), req.GetTaskName(), req.GetTaskHandlerName(),
 		req.GetParams(), params, e.reporterClient, e.logger)
-
-	// 创建可取消上下文
-	runCtx, cancel := context.WithCancel(runCtx)
-	e.cancels.Store(eid, cancel)
 
 	e.logger.Info("启动异步任务执行", elog.Int64("eid", eid))
 	// 异步执行任务
@@ -220,7 +232,10 @@ func (e *Executor) Execute(ctx context.Context, req *executorv1.ExecuteRequest) 
 // executeTask 执行用户任务
 func (e *Executor) executeTask(runCtx context.Context, taskCtx *Context, eid int64) {
 	defer func() {
-		e.cancels.Delete(eid)
+		// 执行结束后释放可取消上下文（Interrupt 之外的正常结束也要调用，避免泄漏）
+		if cancel, ok := e.cancels.LoadAndDelete(eid); ok && cancel != nil {
+			cancel()
+		}
 	}()
 
 	logger := taskCtx.Logger()
@@ -231,7 +246,9 @@ func (e *Executor) executeTask(runCtx context.Context, taskCtx *Context, eid int
 	handler, exists := e.hr.Get(taskCtx.HandlerName)
 
 	var err error
-	if !exists {
+	if initErr := taskCtx.Err(); initErr != nil {
+		err = initErr
+	} else if !exists {
 		err = fmt.Errorf("未找到任务处理器: %s", taskCtx.TaskName)
 	} else {
 		// 调用用户处理函数
@@ -240,7 +257,17 @@ func (e *Executor) executeTask(runCtx context.Context, taskCtx *Context, eid int
 
 	// 确定最终状态
 	var finalStatus executorv1.ExecutionStatus
-	if runCtx.Err() != nil {
+	reason, interrupted := e.interrupts.LoadAndDelete(eid)
+	if interrupted && reason == InterruptReasonTimeout {
+		finalStatus = executorv1.ExecutionStatus_FAILED
+		err = fmt.Errorf("执行超时，已被结束")
+		logger.Warn("任务执行超时被中断")
+	} else if interrupted {
+		finalStatus = executorv1.ExecutionStatus_CANCELLED
+		err = fmt.Errorf("已被终止")
+		logger.Warn("任务被终止")
+	} else if runCtx.Err() != nil {
+		// 非调度中心主动中断（如执行器停机）：允许重调度到其他节点
 		finalStatus = executorv1.ExecutionStatus_FAILED_RESCHEDULABLE
 		logger.Warn("任务被中断")
 	} else if err != nil {
@@ -306,6 +333,9 @@ func (e *Executor) Interrupt(ctx context.Context, req *executorv1.InterruptReque
 	eid := req.GetEid()
 
 	if cancel, ok := e.cancels.Load(eid); ok {
+		// 记录中断原因：调度中心主动中断（超时 / 终止）的执行是终态，不能再按"可重调度"上报，
+		// 否则重调度补偿会把已经终止或超时的任务重新执行一遍
+		e.interrupts.Store(eid, req.GetReason())
 		cancel()
 
 		if state, exist := e.states.Load(eid); exist {

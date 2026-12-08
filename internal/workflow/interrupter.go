@@ -28,7 +28,7 @@ func (i *grpcInterrupter) Interrupt(ctx context.Context, execution domain.TaskEx
 	}
 	client := i.clients.Get(execution.Task.GrpcConfig.ServiceName)
 	resp, err := client.Interrupt(balancer.WithSpecificNodeID(ctx, execution.ExecutorNodeID),
-		&executorv1.InterruptRequest{Eid: execution.ID})
+		&executorv1.InterruptRequest{Eid: execution.ID, Reason: "cancel"})
 	if err != nil {
 		return fmt.Errorf("发送中断请求失败: %w", err)
 	}
@@ -37,7 +37,7 @@ func (i *grpcInterrupter) Interrupt(ctx context.Context, execution domain.TaskEx
 	}
 	state := domain.ExecutionStateFromProto(resp.GetExecutionState())
 	if !state.Status.IsTerminalStatus() {
-		state.Status = domain.TaskExecutionStatusFailed
+		state.Status = domain.TaskExecutionStatusCancelled
 	}
 	if state.ID == 0 {
 		state.ID, state.TaskID, state.TaskName = execution.ID, execution.Task.ID, execution.Task.Name

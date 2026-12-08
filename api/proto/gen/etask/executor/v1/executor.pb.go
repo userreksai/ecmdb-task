@@ -337,8 +337,11 @@ func (x *ExecuteResponse) GetExecutionState() *ExecutionState {
 }
 
 type InterruptRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Eid           int64                  `protobuf:"varint,1,opt,name=eid,proto3" json:"eid,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Eid   int64                  `protobuf:"varint,1,opt,name=eid,proto3" json:"eid,omitempty"`
+	// 中断原因：timeout 表示执行超时（按失败处理），cancel 表示外部请求终止（按已取消处理）；
+	// 为空时按 cancel 处理。两种原因都不会再被重调度。
+	Reason        string `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -378,6 +381,13 @@ func (x *InterruptRequest) GetEid() int64 {
 		return x.Eid
 	}
 	return 0
+}
+
+func (x *InterruptRequest) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
 }
 
 type InterruptResponse struct {
@@ -1376,9 +1386,10 @@ const file_etask_executor_v1_executor_proto_rawDesc = "" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"]\n" +
 	"\x0fExecuteResponse\x12J\n" +
-	"\x0fexecution_state\x18\x01 \x01(\v2!.etask.executor.v1.ExecutionStateR\x0eexecutionState\"$\n" +
+	"\x0fexecution_state\x18\x01 \x01(\v2!.etask.executor.v1.ExecutionStateR\x0eexecutionState\"<\n" +
 	"\x10InterruptRequest\x12\x10\n" +
-	"\x03eid\x18\x01 \x01(\x03R\x03eid\"y\n" +
+	"\x03eid\x18\x01 \x01(\x03R\x03eid\x12\x16\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"y\n" +
 	"\x11InterruptResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12J\n" +
 	"\x0fexecution_state\x18\x03 \x01(\v2!.etask.executor.v1.ExecutionStateR\x0eexecutionState\" \n" +

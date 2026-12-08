@@ -141,6 +141,8 @@ func toProtoStatus(s domain.TaskExecutionStatus) executorv1.ExecutionStatus {
 		return executorv1.ExecutionStatus_FAILED_RETRYABLE
 	case domain.TaskExecutionStatusFailedRescheduled:
 		return executorv1.ExecutionStatus_FAILED_RESCHEDULABLE
+	case domain.TaskExecutionStatusCancelled:
+		return executorv1.ExecutionStatus_CANCELLED
 	default:
 		// PREPARE / WAITING_PULL 尚未开始执行
 		return executorv1.ExecutionStatus_UNKNOWN

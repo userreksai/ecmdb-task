@@ -23,12 +23,13 @@ type Agent struct {
 }
 
 type ExecuteReceive struct {
-	TaskId    int64  // 任务ID
-	Language  string // 使用语言
-	Handler   string // 调用方法
-	Code      string // 代码
-	Args      string // 参数
-	Variables string // 变量
+	TaskId              int64  // 任务ID
+	Language            string // 使用语言
+	Handler             string // 调用方法
+	Code                string // 代码
+	Args                string // 参数
+	Variables           string // 变量
+	MaxExecutionSeconds int64  // 最长执行时间（秒），0 表示不限制
 }
 
 type Variable struct {

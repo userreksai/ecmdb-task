@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/gotomicro/ego/core/elog"
+	agentevent "github.com/userreksai/ecmdb-task/internal/agent/event"
 	"github.com/userreksai/ecmdb-task/internal/domain"
 	"github.com/userreksai/ecmdb-task/internal/errs"
+	"github.com/userreksai/ecmdb-task/pkg/varcrypt"
 )
 
 var (
@@ -215,6 +217,11 @@ func buildParams(requestID string, exec RunnerExecution, req RunRequest) (map[st
 			vars = append(vars, v)
 		}
 	}
+	// 敏感变量加密后再进入参数：参数会落库、经 Kafka 投递，明文只在执行器进程内出现
+	vars, err := varcrypt.EncryptSecrets(vars)
+	if err != nil {
+		return nil, fmt.Errorf("加密敏感变量失败: %w", err)
+	}
 	raw, err := json.Marshal(vars)
 	if err != nil {
 		return nil, fmt.Errorf("序列化执行变量失败: %w", err)
@@ -278,7 +285,17 @@ func (s *service) TerminateExecution(ctx context.Context, executionID int64, req
 	if execution.Status.IsTerminalStatus() {
 		return nil
 	}
-	if execution.Status.IsRunning() && s.interrupter != nil {
+	if r.IsKafka() {
+		// Kafka Agent：广播终止指令（正在执行的进程被结束，尚未开始的不再执行），随后直接终结执行记录
+		if s.publisher != nil {
+			if pubErr := s.publisher.PublishControl(ctx, agentevent.ControlEvent{
+				TaskId: KafkaCorrelationID(execution.ID), Action: agentevent.ControlActionCancel,
+			}); pubErr != nil {
+				s.logger.Warn("广播 Kafka Agent 终止指令失败", elog.Int64("executionID", execution.ID), elog.FieldErr(pubErr))
+			}
+		}
+		_ = s.dao.ClearDeadline(ctx, r.ID)
+	} else if execution.Status.IsRunning() && s.interrupter != nil {
 		if err = s.interrupter.Interrupt(ctx, execution); err == nil {
 			return nil
 		}
@@ -287,7 +304,7 @@ func (s *service) TerminateExecution(ctx context.Context, executionID int64, req
 	// 尚未开始（PREPARE / WAITING_PULL）或执行器已不可达：直接终结，触发完成事件
 	return s.executions.UpdateState(ctx, domain.ExecutionState{
 		ID: execution.ID, TaskID: execution.Task.ID, TaskName: execution.Task.Name,
-		Status: domain.TaskExecutionStatusFailed, TaskResult: "已被终止: " + reason,
+		Status: domain.TaskExecutionStatusCancelled, TaskResult: "已被终止: " + reason,
 	})
 }
 

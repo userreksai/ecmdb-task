@@ -45,6 +45,8 @@ type DAO interface {
 	MarkCancel(ctx context.Context, id int64, reason string) error
 	// MarkKafkaDispatched 记录 KAFKA 指令已投递及超时时间点
 	MarkKafkaDispatched(ctx context.Context, id, deadline int64) error
+	// SetDeadline 投递前记录 KAFKA 执行超时时间点
+	SetDeadline(ctx context.Context, id, deadline int64) error
 	// ClearDeadline KAFKA 执行已结束，不再参与超时巡检
 	ClearDeadline(ctx context.Context, id int64) error
 	// ListExpired 列出已超时仍待巡检的 KAFKA 执行请求
@@ -112,6 +114,10 @@ func (d *gormDAO) MarkCancel(ctx context.Context, id int64, reason string) error
 
 func (d *gormDAO) MarkKafkaDispatched(ctx context.Context, id, deadline int64) error {
 	return d.update(ctx, id, map[string]any{"dispatched": true, "deadline": deadline})
+}
+
+func (d *gormDAO) SetDeadline(ctx context.Context, id, deadline int64) error {
+	return d.update(ctx, id, map[string]any{"deadline": deadline})
 }
 
 func (d *gormDAO) ClearDeadline(ctx context.Context, id int64) error {

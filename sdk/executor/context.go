@@ -3,10 +3,13 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"strconv"
 	"sync"
 
 	reporterv1 "github.com/userreksai/ecmdb-task/api/proto/gen/etask/reporter/v1"
+	"github.com/userreksai/ecmdb-task/pkg/varcrypt"
 	"github.com/gotomicro/ego/core/elog"
 )
 
@@ -93,7 +96,53 @@ type Context struct {
 
 	// 日志模块
 	taskLogger TaskLogger
+
+	// masks 敏感变量明文，日志与结果中出现时替换为 [MASKED]
+	masks []string
+	// initErr 上下文初始化失败原因（如敏感变量无法解密），执行前必须检查
+	initErr error
 }
+
+// Err 返回上下文初始化错误；非空时不应执行处理器
+func (c *Context) Err() error { return c.initErr }
+
+// prepareVariables 解密 variables 参数中的敏感值（调度端以 varcrypt 加密传输），并收集脱敏列表。
+// 解密失败时把参数中的密文清空，避免处理器误把密文当作真实值使用。
+func prepareVariables(params map[string]string) ([]string, error) {
+	raw, ok := params["variables"]
+	if !ok {
+		return nil, nil
+	}
+	plain, secrets, err := varcrypt.DecryptJSON(raw)
+	if err != nil {
+		params["variables"] = ""
+		return nil, fmt.Errorf("解析执行变量失败: %w", err)
+	}
+	params["variables"] = plain
+	return secrets, nil
+}
+
+// maskSecrets 把文本中的敏感值替换为 [MASKED]
+func maskSecrets(text string, masks []string) string {
+	for _, m := range masks {
+		if m != "" {
+			text = strings.ReplaceAll(text, m, "[MASKED]")
+		}
+	}
+	return text
+}
+
+// maskingLogger 为非 gRPC 模式（如 Kafka Agent）的日志记录器补上脱敏
+type maskingLogger struct {
+	inner TaskLogger
+	masks []string
+}
+
+func (l *maskingLogger) Log(format string, args ...any) {
+	l.inner.Log("%s", maskSecrets(fmt.Sprintf(format, args...), l.masks))
+}
+
+func (l *maskingLogger) Close() { l.inner.Close() }
 
 // Context 返回原生的 context.Context，完美透传了多租户和业务 ID
 func (c *Context) Context() context.Context {
@@ -107,17 +156,10 @@ func (c *Context) Context() context.Context {
 func NewContext(ctx context.Context, eid int64, taskID int64, taskName, handlerName string, params map[string]string,
 	parameters []Parameter, reporter reporterv1.ReporterServiceClient, logger *elog.Component) *Context {
 
-	var masks []string
-	if variablesStr := params["variables"]; variablesStr != "" {
-		var vars []Variable
-		if err := json.Unmarshal([]byte(variablesStr), &vars); err == nil {
-			for _, v := range vars {
-				if v.Secret && v.Value != "" {
-					masks = append(masks, v.Value)
-				}
-			}
-		}
+	if params == nil {
+		params = map[string]string{}
 	}
+	masks, initErr := prepareVariables(params)
 
 	return &Context{
 		ctx:         ctx,
@@ -131,12 +173,21 @@ func NewContext(ctx context.Context, eid int64, taskID int64, taskName, handlerN
 		reporter:    reporter,
 		logger:      logger,
 		taskLogger:  newTaskLogger(ctx, eid, reporter, logger, masks),
+		masks:       masks,
+		initErr:     initErr,
 	}
 }
 
 // NewContextWithLogger 创建带有指定 Logger 的上下文 (供 Kafka 等非 gRPC 模式使用)
 func NewContextWithLogger(ctx context.Context, eid, taskID int64, taskName, handlerName string, params map[string]string,
 	logger *elog.Component, taskLogger TaskLogger) *Context {
+	if params == nil {
+		params = map[string]string{}
+	}
+	masks, initErr := prepareVariables(params)
+	if len(masks) > 0 && taskLogger != nil {
+		taskLogger = &maskingLogger{inner: taskLogger, masks: masks}
+	}
 	return &Context{
 		ctx:         ctx,
 		ExecutionID: eid,
@@ -147,6 +198,8 @@ func NewContextWithLogger(ctx context.Context, eid, taskID int64, taskName, hand
 		results:     make(map[string]any),
 		logger:      logger,
 		taskLogger:  taskLogger,
+		masks:       masks,
+		initErr:     initErr,
 	}
 }
 
@@ -188,7 +241,8 @@ func (c *Context) GetResultJson() string {
 		c.logger.Error("序列化任务结果失败", elog.FieldErr(err))
 		return ""
 	}
-	return string(bytes)
+	// 结果会回传到流程、展示在页面上，同样需要脱敏
+	return maskSecrets(string(bytes), c.masks)
 }
 
 // Log 记录日志 (代理给 taskLogger)

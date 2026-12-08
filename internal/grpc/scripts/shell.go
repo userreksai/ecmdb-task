@@ -1,9 +1,12 @@
 package scripts
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"regexp"
+	"strings"
 
 	"github.com/userreksai/ecmdb-task/sdk/executor"
 )
@@ -101,36 +104,52 @@ func (h *ShellTaskHandler) Run(ctx *executor.Context) error {
 // Shell 特定逻辑
 // ---------------------------
 
-func createShellCmd(codeFile string, args string, varsFile string) (*exec.Cmd, error) {
+func createShellCmd(ctx context.Context, codeFile string, args string, varsFile string) (*exec.Cmd, error) {
 	shell := "/bin/bash"
 	if _, err := exec.LookPath(shell); err != nil {
 		shell = "/bin/sh"
 	}
 	// 使用 -e 开启 fail-fast 模式，确保脚本中任一命令失败即停止并返回非零退出码
-	return exec.Command(shell, "-e", codeFile, args, varsFile), nil
+	return exec.CommandContext(ctx, shell, "-e", codeFile, args, varsFile), nil
 }
 
-// prepareShellVars 将 JSON 变量转换为 KEY=VALUE 格式的临时文件
-func prepareShellVars(varsJSON string) (string, error) {
+// shellIdentifier 合法的 Shell 变量名
+var shellIdentifier = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// prepareShellVars 将 JSON 变量转换为可被 source 的 KEY='VALUE' 临时文件（权限 0600，执行后删除）。
+// 值统一用单引号包裹并转义内部单引号：值中的空格、$、反引号等不会被 Shell 解释，也无法注入命令。
+func prepareShellVars(varsJSON string) (string, string, error) {
 	if varsJSON == "" {
-		return "", nil
+		return "", "", nil
 	}
 
-	// 解析 JSON
 	var variables []struct {
 		Key   string `json:"key"`
 		Value string `json:"value"`
 	}
 	if err := json.Unmarshal([]byte(varsJSON), &variables); err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	// 转换为 shell 变量格式 KEY=VALUE
-	var content string
+	var content strings.Builder
 	for _, v := range variables {
-		content += fmt.Sprintf("%s=%v\n", v.Key, v.Value)
+		if !shellIdentifier.MatchString(v.Key) {
+			return "", "", fmt.Errorf("变量名 %q 不是合法的 Shell 变量名（只能包含字母、数字、下划线，且不能以数字开头）", v.Key)
+		}
+		content.WriteString(v.Key)
+		content.WriteString("=")
+		content.WriteString(shellQuote(v.Value))
+		content.WriteString("\n")
 	}
 
-	// 创建变量文件
-	return createTempFile("scripts-*.vars", []byte(content))
+	file, err := createTempFile("scripts-*.vars", []byte(content.String()), 0o600)
+	if err != nil {
+		return "", "", err
+	}
+	return file, file, nil
+}
+
+// shellQuote 用单引号安全包裹任意字符串
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

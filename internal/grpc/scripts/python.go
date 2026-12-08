@@ -1,7 +1,10 @@
 package scripts
 
 import (
+	"context"
+	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/userreksai/ecmdb-task/sdk/executor"
 )
@@ -97,11 +100,18 @@ func (h *PythonTaskHandler) Run(ctx *executor.Context) error {
 // Python 特定逻辑
 // ---------------------------
 
-func createPythonCmd(codeFile string, args string, varsContent string) (*exec.Cmd, error) {
-	return exec.Command("python", codeFile, args, varsContent), nil
+func createPythonCmd(ctx context.Context, codeFile string, args string, varsContent string) (*exec.Cmd, error) {
+	return exec.CommandContext(ctx, "python", codeFile, args, varsContent), nil
 }
 
-// passThroughVars 直接透传变量字符串 (Python 直接解析 JSON)
-func passThroughVars(varsJSON string) (string, error) {
-	return varsJSON, nil
+// passThroughVars 把变量 JSON 作为第二个命令行参数传给脚本（Python 直接解析 JSON）。
+//
+// 命令行参数对同机所有用户可见（ps），因此敏感变量的值在这里置空；脚本需要从环境变量
+// EWORK_VARIABLES 读取完整变量（含敏感值）。确需兼容旧脚本时，可在执行器上设置
+// SCRIPT_LEGACY_SECRET_ARGS=true 恢复把敏感值放在命令行参数里的旧行为。
+func passThroughVars(varsJSON string) (string, string, error) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SCRIPT_LEGACY_SECRET_ARGS")), "true") {
+		return varsJSON, "", nil
+	}
+	return sanitizeVariables(varsJSON, ""), "", nil
 }

@@ -56,8 +56,8 @@ type Request struct {
 	Deadline int64
 	// CodebookVersion 本次执行使用的代码模板版本（补发时原样返回给调用方）
 	CodebookVersion int64
-	CTime    int64
-	UTime    int64
+	CTime           int64
+	UTime           int64
 }
 
 // IsKafka 是否为 Kafka Agent 执行。

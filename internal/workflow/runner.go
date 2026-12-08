@@ -11,7 +11,7 @@ import (
 type RunnerCatalog interface {
 	FindByID(ctx context.Context, id int64) (*ecmdbrunnerv1.Runner, error)
 	ListByCodebookID(ctx context.Context, codebookID int64) ([]*ecmdbrunnerv1.Runner, error)
-	ResolveExecution(ctx context.Context, runnerID int64) (RunnerExecution, error)
+	ResolveExecution(ctx context.Context, runnerID, codebookVersion int64) (RunnerExecution, error)
 }
 
 type ecmdbRunnerCatalog struct {
@@ -42,8 +42,10 @@ func (c *ecmdbRunnerCatalog) ListByCodebookID(ctx context.Context, codebookID in
 	return resp.GetRunners(), nil
 }
 
-func (c *ecmdbRunnerCatalog) ResolveExecution(ctx context.Context, runnerID int64) (RunnerExecution, error) {
-	resp, err := c.client.ResolveExecution(ctx, &ecmdbrunnerv1.ResolveExecutionRequest{RunnerId: runnerID})
+func (c *ecmdbRunnerCatalog) ResolveExecution(ctx context.Context, runnerID, codebookVersion int64) (RunnerExecution, error) {
+	resp, err := c.client.ResolveExecution(ctx, &ecmdbrunnerv1.ResolveExecutionRequest{
+		RunnerId: runnerID, CodebookVersion: codebookVersion,
+	})
 	if err != nil {
 		return RunnerExecution{}, err
 	}
@@ -60,5 +62,6 @@ func (c *ecmdbRunnerCatalog) ResolveExecution(ctx context.Context, runnerID int6
 		RunnerID: runner.GetId(), Name: runner.GetName(), CodebookID: runner.GetCodebookId(),
 		Kind: runner.GetKind(), Target: runner.GetTarget(), Handler: runner.GetHandler(),
 		Code: exec.GetCode(), Language: exec.GetLanguage(), Variables: vars,
+		CodebookVersion: exec.GetCodebookVersion(),
 	}, nil
 }

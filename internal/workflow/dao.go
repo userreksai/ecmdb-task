@@ -24,6 +24,7 @@ type WorkflowRequest struct {
 	CancelRequested bool   `gorm:"not null;default:false;comment:'是否已请求终止'"`
 	CancelReason    string `gorm:"type:varchar(1000);not null;default:'';comment:'终止原因'"`
 	Kind            string `gorm:"type:varchar(16);not null;default:'GRPC';comment:'执行单元运行模式 GRPC|KAFKA'"`
+	CodebookVersion int64  `gorm:"not null;default:0;comment:'本次执行固定的代码模板版本'"`
 	Dispatched      bool   `gorm:"not null;default:false;comment:'KAFKA 指令是否已投递'"`
 	Deadline        int64  `gorm:"type:bigint;not null;default:0;index;comment:'KAFKA 执行超时时间点，0 表示无需巡检'"`
 	Ctime           int64
@@ -40,7 +41,7 @@ type DAO interface {
 	FindByRequestID(ctx context.Context, requestID string) (Request, error)
 	FindByTaskID(ctx context.Context, taskID int64) (Request, error)
 	FindByExecutionID(ctx context.Context, executionID int64) (Request, error)
-	BindTask(ctx context.Context, id, taskID int64, kind string) error
+	BindTask(ctx context.Context, id, taskID int64, kind string, codebookVersion int64) error
 	BindExecution(ctx context.Context, id, executionID int64) error
 	MarkCancel(ctx context.Context, id int64, reason string) error
 	// MarkKafkaDispatched 记录 KAFKA 指令已投递及超时时间点
@@ -100,8 +101,8 @@ func (d *gormDAO) findOne(ctx context.Context, query string, arg any) (Request, 
 	return toDomain(row), nil
 }
 
-func (d *gormDAO) BindTask(ctx context.Context, id, taskID int64, kind string) error {
-	return d.update(ctx, id, map[string]any{"task_id": taskID, "kind": kind})
+func (d *gormDAO) BindTask(ctx context.Context, id, taskID int64, kind string, codebookVersion int64) error {
+	return d.update(ctx, id, map[string]any{"task_id": taskID, "kind": kind, "codebook_version": codebookVersion})
 }
 
 func (d *gormDAO) BindExecution(ctx context.Context, id, executionID int64) error {
@@ -148,7 +149,7 @@ func toModel(r Request) WorkflowRequest {
 		ID: r.ID, TenantID: r.TenantID, RequestID: r.RequestID, RunnerID: r.RunnerID,
 		TaskID: r.TaskID, ExecutionID: r.ExecutionID, Source: string(r.Source),
 		CancelRequested: r.CancelRequested, CancelReason: r.CancelReason,
-		Kind: r.Kind, Dispatched: r.Dispatched, Deadline: r.Deadline,
+		Kind: r.Kind, Dispatched: r.Dispatched, Deadline: r.Deadline, CodebookVersion: r.CodebookVersion,
 	}
 }
 
@@ -157,7 +158,7 @@ func toDomain(m WorkflowRequest) Request {
 		ID: m.ID, TenantID: m.TenantID, RequestID: m.RequestID, RunnerID: m.RunnerID,
 		TaskID: m.TaskID, ExecutionID: m.ExecutionID, Source: Source(m.Source),
 		CancelRequested: m.CancelRequested, CancelReason: m.CancelReason,
-		Kind: m.Kind, Dispatched: m.Dispatched, Deadline: m.Deadline,
+		Kind: m.Kind, Dispatched: m.Dispatched, Deadline: m.Deadline, CodebookVersion: m.CodebookVersion,
 		CTime: m.Ctime, UTime: m.Utime,
 	}
 }

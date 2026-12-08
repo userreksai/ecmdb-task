@@ -28,11 +28,14 @@ func (s *SchedulerServer) RunRunner(ctx context.Context, req *schedulerv1.RunRun
 		RequestID: req.GetRequestId(), RunnerID: req.GetRunnerId(),
 		Params: req.GetParams(), Variables: req.GetVariables(),
 		MaxExecutionSeconds: req.GetMaxExecutionSeconds(),
+		CodebookVersion:     req.GetCodebookVersion(),
 	})
 	if err != nil {
 		return nil, toStatus(err)
 	}
-	return &schedulerv1.RunRunnerResponse{ExecutionId: res.ExecutionID, Created: res.Created}, nil
+	return &schedulerv1.RunRunnerResponse{
+		ExecutionId: res.ExecutionID, Created: res.Created, CodebookVersion: res.CodebookVersion,
+	}, nil
 }
 
 func (s *SchedulerServer) TerminateExecution(ctx context.Context,

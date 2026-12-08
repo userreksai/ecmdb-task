@@ -28,6 +28,7 @@ type RunRunnerRequest struct {
 	Params              map[string]string      `protobuf:"bytes,3,rep,name=params,proto3" json:"params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	Variables           map[string]string      `protobuf:"bytes,4,rep,name=variables,proto3" json:"variables,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	MaxExecutionSeconds int64                  `protobuf:"varint,5,opt,name=max_execution_seconds,json=maxExecutionSeconds,proto3" json:"max_execution_seconds,omitempty"` // 任务最大执行超时秒数，<= 0 则使用系统默认兜底
+	CodebookVersion     int64                  `protobuf:"varint,6,opt,name=codebook_version,json=codebookVersion,proto3" json:"codebook_version,omitempty"`               // 固定代码模板版本；0 表示使用最新版本
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -97,12 +98,20 @@ func (x *RunRunnerRequest) GetMaxExecutionSeconds() int64 {
 	return 0
 }
 
+func (x *RunRunnerRequest) GetCodebookVersion() int64 {
+	if x != nil {
+		return x.CodebookVersion
+	}
+	return 0
+}
+
 type RunRunnerResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ExecutionId   int64                  `protobuf:"varint,1,opt,name=execution_id,json=executionId,proto3" json:"execution_id,omitempty"`
-	Created       bool                   `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ExecutionId     int64                  `protobuf:"varint,1,opt,name=execution_id,json=executionId,proto3" json:"execution_id,omitempty"`
+	Created         bool                   `protobuf:"varint,2,opt,name=created,proto3" json:"created,omitempty"`
+	CodebookVersion int64                  `protobuf:"varint,3,opt,name=codebook_version,json=codebookVersion,proto3" json:"codebook_version,omitempty"` // 实际使用的代码模板版本，调用方据此固定后续重试的版本
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *RunRunnerResponse) Reset() {
@@ -147,6 +156,13 @@ func (x *RunRunnerResponse) GetCreated() bool {
 		return x.Created
 	}
 	return false
+}
+
+func (x *RunRunnerResponse) GetCodebookVersion() int64 {
+	if x != nil {
+		return x.CodebookVersion
+	}
+	return 0
 }
 
 type TerminateExecutionRequest struct {
@@ -257,23 +273,25 @@ var File_etask_scheduler_v1_scheduler_proto protoreflect.FileDescriptor
 
 const file_etask_scheduler_v1_scheduler_proto_rawDesc = "" +
 	"\n" +
-	"\"etask/scheduler/v1/scheduler.proto\x12\x12etask.scheduler.v1\"\x98\x03\n" +
+	"\"etask/scheduler/v1/scheduler.proto\x12\x12etask.scheduler.v1\"\xc3\x03\n" +
 	"\x10RunRunnerRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1b\n" +
 	"\trunner_id\x18\x02 \x01(\x03R\brunnerId\x12H\n" +
 	"\x06params\x18\x03 \x03(\v20.etask.scheduler.v1.RunRunnerRequest.ParamsEntryR\x06params\x12Q\n" +
 	"\tvariables\x18\x04 \x03(\v23.etask.scheduler.v1.RunRunnerRequest.VariablesEntryR\tvariables\x122\n" +
-	"\x15max_execution_seconds\x18\x05 \x01(\x03R\x13maxExecutionSeconds\x1a9\n" +
+	"\x15max_execution_seconds\x18\x05 \x01(\x03R\x13maxExecutionSeconds\x12)\n" +
+	"\x10codebook_version\x18\x06 \x01(\x03R\x0fcodebookVersion\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a<\n" +
 	"\x0eVariablesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"P\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"{\n" +
 	"\x11RunRunnerResponse\x12!\n" +
 	"\fexecution_id\x18\x01 \x01(\x03R\vexecutionId\x12\x18\n" +
-	"\acreated\x18\x02 \x01(\bR\acreated\"u\n" +
+	"\acreated\x18\x02 \x01(\bR\acreated\x12)\n" +
+	"\x10codebook_version\x18\x03 \x01(\x03R\x0fcodebookVersion\"u\n" +
 	"\x19TerminateExecutionRequest\x12!\n" +
 	"\fexecution_id\x18\x01 \x01(\x03R\vexecutionId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\x12\x1d\n" +

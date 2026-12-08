@@ -366,10 +366,11 @@ func (x *ListRunnersByCodebookIDResponse) GetRunners() []*Runner {
 }
 
 type ResolveExecutionRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunnerId      int64                  `protobuf:"varint,1,opt,name=runner_id,json=runnerId,proto3" json:"runner_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	RunnerId        int64                  `protobuf:"varint,1,opt,name=runner_id,json=runnerId,proto3" json:"runner_id,omitempty"`
+	CodebookVersion int64                  `protobuf:"varint,2,opt,name=codebook_version,json=codebookVersion,proto3" json:"codebook_version,omitempty"` // >0 使用该版本的代码模板（重试复用首次执行的版本）；0 使用最新版本
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *ResolveExecutionRequest) Reset() {
@@ -409,15 +410,23 @@ func (x *ResolveExecutionRequest) GetRunnerId() int64 {
 	return 0
 }
 
+func (x *ResolveExecutionRequest) GetCodebookVersion() int64 {
+	if x != nil {
+		return x.CodebookVersion
+	}
+	return 0
+}
+
 // RunnerExecution 一次执行所需的完整信息（脚本源码与解密后的变量），仅供内部服务调用。
 type RunnerExecution struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Runner        *Runner                `protobuf:"bytes,1,opt,name=runner,proto3" json:"runner,omitempty"`
-	Code          string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
-	Language      string                 `protobuf:"bytes,3,opt,name=language,proto3" json:"language,omitempty"`
-	Variables     []*Variable            `protobuf:"bytes,4,rep,name=variables,proto3" json:"variables,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Runner          *Runner                `protobuf:"bytes,1,opt,name=runner,proto3" json:"runner,omitempty"`
+	Code            string                 `protobuf:"bytes,2,opt,name=code,proto3" json:"code,omitempty"`
+	Language        string                 `protobuf:"bytes,3,opt,name=language,proto3" json:"language,omitempty"`
+	Variables       []*Variable            `protobuf:"bytes,4,rep,name=variables,proto3" json:"variables,omitempty"`
+	CodebookVersion int64                  `protobuf:"varint,5,opt,name=codebook_version,json=codebookVersion,proto3" json:"codebook_version,omitempty"` // 本次解析使用的代码模板版本
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *RunnerExecution) Reset() {
@@ -476,6 +485,13 @@ func (x *RunnerExecution) GetVariables() []*Variable {
 		return x.Variables
 	}
 	return nil
+}
+
+func (x *RunnerExecution) GetCodebookVersion() int64 {
+	if x != nil {
+		return x.CodebookVersion
+	}
+	return 0
 }
 
 type ResolveExecutionResponse struct {
@@ -550,14 +566,16 @@ const file_ecmdb_runner_v1_runner_proto_rawDesc = "" +
 	"\vcodebook_id\x18\x01 \x01(\x03R\n" +
 	"codebookId\"T\n" +
 	"\x1fListRunnersByCodebookIDResponse\x121\n" +
-	"\arunners\x18\x01 \x03(\v2\x17.ecmdb.runner.v1.RunnerR\arunners\"6\n" +
+	"\arunners\x18\x01 \x03(\v2\x17.ecmdb.runner.v1.RunnerR\arunners\"a\n" +
 	"\x17ResolveExecutionRequest\x12\x1b\n" +
-	"\trunner_id\x18\x01 \x01(\x03R\brunnerId\"\xab\x01\n" +
+	"\trunner_id\x18\x01 \x01(\x03R\brunnerId\x12)\n" +
+	"\x10codebook_version\x18\x02 \x01(\x03R\x0fcodebookVersion\"\xd6\x01\n" +
 	"\x0fRunnerExecution\x12/\n" +
 	"\x06runner\x18\x01 \x01(\v2\x17.ecmdb.runner.v1.RunnerR\x06runner\x12\x12\n" +
 	"\x04code\x18\x02 \x01(\tR\x04code\x12\x1a\n" +
 	"\blanguage\x18\x03 \x01(\tR\blanguage\x127\n" +
-	"\tvariables\x18\x04 \x03(\v2\x19.ecmdb.runner.v1.VariableR\tvariables\"Z\n" +
+	"\tvariables\x18\x04 \x03(\v2\x19.ecmdb.runner.v1.VariableR\tvariables\x12)\n" +
+	"\x10codebook_version\x18\x05 \x01(\x03R\x0fcodebookVersion\"Z\n" +
 	"\x18ResolveExecutionResponse\x12>\n" +
 	"\texecution\x18\x01 \x01(\v2 .ecmdb.runner.v1.RunnerExecutionR\texecution2\xd9\x02\n" +
 	"\rRunnerService\x12a\n" +

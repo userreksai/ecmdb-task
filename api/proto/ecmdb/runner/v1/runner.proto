@@ -43,6 +43,7 @@ message ListRunnersByCodebookIDResponse {
 
 message ResolveExecutionRequest {
   int64 runner_id = 1;
+  int64 codebook_version = 2; // >0 使用该版本的代码模板（重试复用首次执行的版本）；0 使用最新版本
 }
 
 // RunnerExecution 一次执行所需的完整信息（脚本源码与解密后的变量），仅供内部服务调用。
@@ -51,6 +52,7 @@ message RunnerExecution {
   string code = 2;
   string language = 3;
   repeated Variable variables = 4;
+  int64 codebook_version = 5; // 本次解析使用的代码模板版本
 }
 
 message ResolveExecutionResponse {

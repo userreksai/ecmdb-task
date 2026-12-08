@@ -71,8 +71,8 @@ func (m *memDAO) set(id int64, fn func(*Request)) error {
 	}
 	return ErrRequestNotFound
 }
-func (m *memDAO) BindTask(_ context.Context, id, taskID int64, kind string) error {
-	return m.set(id, func(r *Request) { r.TaskID, r.Kind = taskID, kind })
+func (m *memDAO) BindTask(_ context.Context, id, taskID int64, kind string, version int64) error {
+	return m.set(id, func(r *Request) { r.TaskID, r.Kind, r.CodebookVersion = taskID, kind, version })
 }
 func (m *memDAO) MarkKafkaDispatched(_ context.Context, id, deadline int64) error {
 	return m.set(id, func(r *Request) { r.Dispatched, r.Deadline = true, deadline })
@@ -107,8 +107,11 @@ func (f fakeCatalog) FindByID(context.Context, int64) (*ecmdbrunnerv1.Runner, er
 func (f fakeCatalog) ListByCodebookID(context.Context, int64) ([]*ecmdbrunnerv1.Runner, error) {
 	return nil, nil
 }
-func (f fakeCatalog) ResolveExecution(_ context.Context, id int64) (RunnerExecution, error) {
-	return RunnerExecution{RunnerID: id, Name: "deploy", Kind: f.kind, Target: "execute", Handler: "shell",
+func (f fakeCatalog) ResolveExecution(_ context.Context, id, version int64) (RunnerExecution, error) {
+	if version <= 0 {
+		version = 5 // 当前最新版本
+	}
+	return RunnerExecution{RunnerID: id, CodebookVersion: version, Name: "deploy", Kind: f.kind, Target: "execute", Handler: "shell",
 		Code: "echo hi", Language: "shell",
 		Variables: []Variable{{Key: "TOKEN", Value: "s3cr3t", Secret: true}, {Key: "ENV", Value: "prod"}}}, nil
 }
@@ -214,6 +217,25 @@ func newTestService(kind string, eng *fakeEngine) (*service, *memDAO) {
 }
 
 // ---------- tests ----------
+
+func TestRunRunnerPinsCodebookVersion(t *testing.T) {
+	ctx := context.Background()
+	eng := newFakeEngine()
+	svc, _ := newTestService(RunnerKindGRPC, eng)
+
+	res, err := svc.RunRunner(ctx, RunRequest{RequestID: "v1", RunnerID: 7})
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), res.CodebookVersion, "未指定版本时返回实际使用的最新版本")
+
+	again, err := svc.RunRunner(ctx, RunRequest{RequestID: "v1", RunnerID: 7})
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), again.CodebookVersion, "补发返回同一版本")
+
+	pinned, err := svc.RunRunner(ctx, RunRequest{RequestID: "v2", RunnerID: 7, CodebookVersion: 3})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), pinned.CodebookVersion, "重试按固定版本执行")
+	assert.Equal(t, "3", eng.tasks[int64(100+len(eng.tasks)-1)].Metadata["codebook_version"])
+}
 
 func TestRunRunner(t *testing.T) {
 	testCases := []struct {
@@ -336,12 +358,12 @@ func TestBridgeTranslate(t *testing.T) {
 	ctx := context.Background()
 	dao := &memDAO{}
 	wf, _, _ := dao.FindOrCreate(ctx, Request{RequestID: "wf-1", Source: SourceWorkflow})
-	_ = dao.BindTask(ctx, wf.ID, 11, RunnerKindGRPC)
+	_ = dao.BindTask(ctx, wf.ID, 11, RunnerKindGRPC, 0)
 	cancelled, _, _ := dao.FindOrCreate(ctx, Request{RequestID: "wf-2", Source: SourceWorkflow})
-	_ = dao.BindTask(ctx, cancelled.ID, 12, RunnerKindGRPC)
+	_ = dao.BindTask(ctx, cancelled.ID, 12, RunnerKindGRPC, 0)
 	_ = dao.MarkCancel(ctx, cancelled.ID, "stop")
 	notify, _, _ := dao.FindOrCreate(ctx, Request{RequestID: "notify:1", Source: SourceOf("notify:1")})
-	_ = dao.BindTask(ctx, notify.ID, 13, RunnerKindGRPC)
+	_ = dao.BindTask(ctx, notify.ID, 13, RunnerKindGRPC, 0)
 
 	bridge := &Bridge{svc: NewService(dao, nil, nil, nil, nil, nil, nil, nil)}
 

@@ -111,7 +111,7 @@ func (s *service) RunRunner(ctx context.Context, req RunRequest) (RunResult, err
 	}
 	// 已有执行：GRPC 直接返回；KAFKA 只有在指令已投递后才算完成提交
 	if r.ExecutionID > 0 && (!r.IsKafka() || r.Dispatched) {
-		return RunResult{ExecutionID: r.ExecutionID, Created: false}, nil
+		return RunResult{ExecutionID: r.ExecutionID, Created: false, CodebookVersion: r.CodebookVersion}, nil
 	}
 
 	task, exec, err := s.ensureTask(ctx, &r, req)
@@ -123,7 +123,7 @@ func (s *service) RunRunner(ctx context.Context, req RunRequest) (RunResult, err
 		if kafkaErr != nil {
 			return RunResult{}, kafkaErr
 		}
-		return RunResult{ExecutionID: executionID, Created: created}, nil
+		return RunResult{ExecutionID: executionID, Created: created, CodebookVersion: r.CodebookVersion}, nil
 	}
 
 	// 立即调度：与调度循环竞争时由任务乐观锁保证只抢占一次，抢占失败说明调度循环已接手
@@ -138,7 +138,7 @@ func (s *service) RunRunner(ctx context.Context, req RunRequest) (RunResult, err
 	if err = s.dao.BindExecution(ctx, r.ID, executionID); err != nil {
 		return RunResult{}, fmt.Errorf("绑定执行记录失败: %w", err)
 	}
-	return RunResult{ExecutionID: executionID, Created: created}, nil
+	return RunResult{ExecutionID: executionID, Created: created, CodebookVersion: r.CodebookVersion}, nil
 }
 
 // ensureTask 为请求创建（或找回已创建的）一次性任务，并返回解析后的执行单元信息。
@@ -147,7 +147,12 @@ func (s *service) RunRunner(ctx context.Context, req RunRequest) (RunResult, err
 //   - KAFKA：任务为 INACTIVE 且不带 gRPC 配置，仅作为执行记录的归属与界面展示，
 //     不会被调度循环拾取，指令由 dispatchKafka 直接投递到 Agent 监听的 Topic。
 func (s *service) ensureTask(ctx context.Context, r *Request, req RunRequest) (domain.Task, RunnerExecution, error) {
-	exec, err := s.runners.ResolveExecution(ctx, req.RunnerID)
+	// 已创建任务的请求按当时固定的版本解析，保证补发与首次提交执行同一份代码
+	version := req.CodebookVersion
+	if r.CodebookVersion > 0 {
+		version = r.CodebookVersion
+	}
+	exec, err := s.runners.ResolveExecution(ctx, req.RunnerID, version)
 	if err != nil {
 		return domain.Task{}, RunnerExecution{}, fmt.Errorf("解析执行单元 %d 失败: %w", req.RunnerID, err)
 	}
@@ -178,6 +183,7 @@ func (s *service) ensureTask(ctx context.Context, r *Request, req RunRequest) (d
 		Metadata: map[string]string{
 			"source": string(r.Source), "request_id": r.RequestID, "kind": kind,
 			"runner_id": strconv.FormatInt(req.RunnerID, 10), "runner_name": exec.Name,
+			"codebook_version": strconv.FormatInt(exec.CodebookVersion, 10),
 		},
 	}
 	if kind == RunnerKindKafka {
@@ -192,10 +198,10 @@ func (s *service) ensureTask(ctx context.Context, r *Request, req RunRequest) (d
 	if err != nil {
 		return domain.Task{}, RunnerExecution{}, fmt.Errorf("创建一次性任务失败: %w", err)
 	}
-	if err = s.dao.BindTask(ctx, r.ID, task.ID, kind); err != nil {
+	if err = s.dao.BindTask(ctx, r.ID, task.ID, kind, exec.CodebookVersion); err != nil {
 		return domain.Task{}, RunnerExecution{}, fmt.Errorf("绑定一次性任务失败: %w", err)
 	}
-	r.TaskID, r.Kind = task.ID, kind
+	r.TaskID, r.Kind, r.CodebookVersion = task.ID, kind, exec.CodebookVersion
 	return task, exec, nil
 }
 

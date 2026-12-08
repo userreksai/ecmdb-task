@@ -54,6 +54,8 @@ type Request struct {
 	Dispatched bool
 	// Deadline KAFKA 执行的超时时间点（毫秒）；0 表示已结束或无需超时巡检
 	Deadline int64
+	// CodebookVersion 本次执行使用的代码模板版本（补发时原样返回给调用方）
+	CodebookVersion int64
 	CTime    int64
 	UTime    int64
 }
@@ -82,12 +84,16 @@ type RunRequest struct {
 	Params              map[string]string
 	Variables           map[string]string
 	MaxExecutionSeconds int64
+	// CodebookVersion 固定的代码模板版本；0 表示使用最新版本
+	CodebookVersion int64
 }
 
 // RunResult RunRunner 的结果。
 type RunResult struct {
 	ExecutionID int64
 	Created     bool
+	// CodebookVersion 实际使用的代码模板版本
+	CodebookVersion int64
 }
 
 // RunnerExecution 一次执行所需的执行单元信息（来自 ECMDB）。
@@ -101,6 +107,8 @@ type RunnerExecution struct {
 	Code       string
 	Language   string
 	Variables  []Variable
+	// CodebookVersion 代码模板版本
+	CodebookVersion int64
 }
 
 // Variable 执行变量，序列化格式与执行器 SDK（sdk/executor.Variable）一致。

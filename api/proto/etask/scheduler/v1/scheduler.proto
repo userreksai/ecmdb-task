@@ -10,11 +10,13 @@ message RunRunnerRequest {
   map<string, string> params = 3;
   map<string, string> variables = 4;
   int64 max_execution_seconds = 5; // 任务最大执行超时秒数，<= 0 则使用系统默认兜底
+  int64 codebook_version = 6; // 固定代码模板版本；0 表示使用最新版本
 }
 
 message RunRunnerResponse {
   int64 execution_id = 1;
   bool created = 2;
+  int64 codebook_version = 3; // 实际使用的代码模板版本，调用方据此固定后续重试的版本
 }
 
 message TerminateExecutionRequest {

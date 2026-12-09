@@ -24,15 +24,22 @@ const (
 	SourceWorkflow Source = "WORKFLOW"
 	// SourceNotify eflow 通知脚本：尽力而为，不回传终态
 	SourceNotify Source = "NOTIFY"
+	// SourceDryRun 脚本库试运行：调用方主动轮询结果，不回传终态
+	SourceDryRun Source = "DRY_RUN"
 
 	// notifyRequestPrefix 与 eflow internal/pkg/notification/provider/script.RequestIDPrefix 保持一致
 	notifyRequestPrefix = "notify:"
+	// dryRunRequestPrefix 与 eflow internal/service/dryrun.RequestIDPrefix 保持一致
+	dryRunRequestPrefix = "dryrun:"
 )
 
 // SourceOf 根据请求标识判断来源。
 func SourceOf(requestID string) Source {
 	if strings.HasPrefix(requestID, notifyRequestPrefix) {
 		return SourceNotify
+	}
+	if strings.HasPrefix(requestID, dryRunRequestPrefix) {
+		return SourceDryRun
 	}
 	return SourceWorkflow
 }
